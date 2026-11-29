@@ -6,7 +6,7 @@
     "js": "index.js",
     "css": "style.css",
     "author": "N0N3SENSE",
-    "version": "1.1.0",
+    "version": "1.1.1",
     "homePage": "https://github.com/N0N3SENSE/my-api-switcher",
     "auto_update": true
 }
