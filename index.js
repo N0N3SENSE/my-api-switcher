@@ -4,9 +4,11 @@ import { SECRET_KEYS, writeSecret, readSecretState, secret_state } from '../../.
 import { oai_settings } from '../../../../../scripts/openai.js';
 
 let rotateSecret = null;
+let deleteSecret = null;
 try {
     const m = await import('../../../../../scripts/secrets.js');
     rotateSecret = m.rotateSecret || null;
+    deleteSecret = m.deleteSecret || null;
 } catch (e) { /* 旧版没有就算了 */ }
 
 const MODULE = 'my_api_switcher';
@@ -19,6 +21,7 @@ let fetchKeyCache = { value: '', id: null };
 let currentVersion = '';
 let updateState = { checked: false, hasUpdate: false, remote: '', local: '' };
 let drawerView = 'main'; // 'main' | 'form' | 'settings'
+let modelTimers = [];
 
 function S() { return extension_settings[MODULE]; }
 
@@ -44,7 +47,31 @@ function getFirstChar(name) {
     return (Array.from((name || '').trim())[0] || '?').toUpperCase();
 }
 
+function clearModelTimers() {
+    modelTimers.forEach(t => clearTimeout(t));
+    modelTimers = [];
+}
+
 // ---------- 密钥 ----------
+async function removeSecretById(sid) {
+    if (!sid) return false;
+    try {
+        if (deleteSecret) {
+            await deleteSecret(SECRET_KEYS.CUSTOM, sid);
+            return true;
+        }
+        const res = await fetch('/api/secrets/delete', {
+            method: 'POST',
+            headers: getRequestHeaders(),
+            body: JSON.stringify({ key: SECRET_KEYS.CUSTOM, id: sid }),
+        });
+        return res.ok;
+    } catch (e) {
+        console.warn('[ASW] 删除密钥失败:', sid, e);
+        return false;
+    }
+}
+
 async function activateKey(cfg) {
     if (!cfg.key) return;
     if (!secret_state || Object.keys(secret_state).length === 0) await readSecretState();
@@ -57,6 +84,72 @@ async function activateKey(cfg) {
     if (id) {
         cfg.secretId = id;
         saveSettingsDebounced();
+    }
+}
+
+async function scanAndDeduplicateKeys() {
+    const s = S();
+    const seenKeys = new Set();
+    const keptConfigs = [];
+    const removedSecretIds = [];
+    let removedConfigCount = 0;
+
+    // 1. 扫描插件配置列表：按 trim 后的非空 key 去重（保留第一条）
+    for (const cfg of s.configs) {
+        const k = (cfg.key || '').trim();
+        if (!k) {
+            keptConfigs.push(cfg);
+            continue;
+        }
+        if (seenKeys.has(k)) {
+            removedConfigCount++;
+            if (cfg.secretId) removedSecretIds.push(cfg.secretId);
+            if (s.lastId === cfg.id) {
+                const first = keptConfigs.find(x => (x.key || '').trim() === k);
+                if (first) s.lastId = first.id;
+            }
+            continue;
+        }
+        seenKeys.add(k);
+        keptConfigs.push({ ...cfg, key: k });
+    }
+
+    s.configs = keptConfigs;
+    saveSettingsDebounced();
+
+    // 2. 扫描酒馆原生 secret_state 中的 ASW 冗余密钥
+    if (!secret_state || Object.keys(secret_state).length === 0) await readSecretState();
+    const secretList = Array.isArray(secret_state?.[SECRET_KEYS.CUSTOM]) ? secret_state[SECRET_KEYS.CUSTOM] : [];
+    const validSecretIds = new Set(keptConfigs.map(c => c.secretId).filter(Boolean));
+
+    for (const item of secretList) {
+        if (!item?.id) continue;
+        const label = item.label || '';
+        const isAswFetch = label === 'ASW: Fetch Models';
+        const isOrphanAsw = label.startsWith('ASW: ') && !validSecretIds.has(item.id);
+        if (isAswFetch || isOrphanAsw) {
+            removedSecretIds.push(item.id);
+        }
+    }
+
+    let removedSecretCount = 0;
+    const uniqueSecretIds = [...new Set(removedSecretIds)];
+    for (const sid of uniqueSecretIds) {
+        if (await removeSecretById(sid)) {
+            removedSecretCount++;
+            if (fetchKeyCache.id === sid) fetchKeyCache = { value: '', id: null };
+        }
+    }
+    if (removedSecretCount > 0) await readSecretState();
+
+    renderList();
+    renderDrawer();
+    updateBallLabel();
+
+    if (removedConfigCount === 0 && removedSecretCount === 0) {
+        toastr.info('No duplicate keys found', TITLE);
+    } else {
+        toastr.success(`Removed ${removedConfigCount} duplicate config(s) and ${removedSecretCount} redundant secret(s)`, TITLE);
     }
 }
 
@@ -99,7 +192,11 @@ async function applyConfig(cfg, quiet) {
         if (!$('#api_button_openai').length || !$('#chat_completion_source').length) {
             throw new Error('API connection UI not found');
         }
-        $('#chat_completion_source').val('custom').trigger('change');
+        clearModelTimers();
+
+        if ($('#chat_completion_source').val() !== 'custom') {
+            $('#chat_completion_source').val('custom').trigger('change');
+        }
         oai_settings.chat_completion_source = 'custom';
 
         $('#custom_api_url_text').val(cfg.url || '').trigger('input');
@@ -114,8 +211,8 @@ async function applyConfig(cfg, quiet) {
         $('#api_button_openai').trigger('click');
 
         if (cfg.model) {
-            setTimeout(() => setModel(cfg.model), 2000);
-            setTimeout(() => setModel(cfg.model), 5000);
+            modelTimers.push(setTimeout(() => setModel(cfg.model), 2000));
+            modelTimers.push(setTimeout(() => setModel(cfg.model), 5000));
         }
 
         if (!quiet) {
@@ -155,7 +252,12 @@ async function fetchModels() {
     btn.text('Fetching...').prop('disabled', true);
     try {
         if (key) {
-            if (fetchKeyCache.value !== key) {
+            // 优先复用已保存配置里的 secretId，避免重复写入 Fetch Models 密钥
+            const existingCfg = S().configs.find(c => (c.key || '').trim() === key && c.secretId);
+            if (existingCfg) {
+                if (rotateSecret) await rotateSecret(SECRET_KEYS.CUSTOM, existingCfg.secretId);
+            } else if (fetchKeyCache.value !== key) {
+                if (fetchKeyCache.id) await removeSecretById(fetchKeyCache.id);
                 const id = await writeSecret(SECRET_KEYS.CUSTOM, key, 'ASW: Fetch Models');
                 fetchKeyCache = { value: key, id };
             } else if (fetchKeyCache.id && rotateSecret) {
@@ -196,6 +298,11 @@ function clearForm() {
     $('#asw-cancel').hide();
 }
 
+function hasDuplicateKey(key, excludeId = null) {
+    if (!key) return false;
+    return S().configs.some(c => c.id !== excludeId && (c.key || '').trim() === key);
+}
+
 function saveConfig() {
     const name = $('#asw-name').val().trim();
     const group = $('#asw-group').val().trim();
@@ -205,14 +312,23 @@ function saveConfig() {
 
     if (!name) return toastr.error('Please enter a config name', TITLE);
     if (!url) return toastr.error('Please enter an API URL', TITLE);
+    if (hasDuplicateKey(key, editingId)) {
+        return toastr.warning('A config with the same API Key already exists', TITLE);
+    }
 
     const list = S().configs;
     if (editingId) {
         const old = list.find(c => c.id === editingId);
         if (old) {
-            const keyChanged = old.key !== key;
+            const keyChanged = (old.key || '').trim() !== key;
+            if (keyChanged && old.secretId) {
+                const oldSid = old.secretId;
+                old.secretId = undefined;
+                if (!list.some(c => c.id !== old.id && c.secretId === oldSid)) {
+                    removeSecretById(oldSid);
+                }
+            }
             Object.assign(old, { name, group, url, key, model });
-            if (keyChanged) old.secretId = undefined;
             toastr.success(`Updated: ${name}`, TITLE);
         }
     } else {
@@ -241,13 +357,20 @@ function editConfig(id) {
     $('#asw-name')[0].scrollIntoView({ behavior: 'smooth' });
 }
 
-function deleteConfig(id) {
+async function deleteConfig(id) {
     const c = S().configs.find(x => x.id === id);
     if (!c) return;
     if (!confirm(`Delete "${c.name}"?`)) return;
+
+    const removedSid = c.secretId;
     S().configs = S().configs.filter(x => x.id !== id);
     if (S().lastId === id) S().lastId = null;
     saveSettingsDebounced();
+
+    if (removedSid && !S().configs.some(x => x.secretId === removedSid)) {
+        await removeSecretById(removedSid);
+    }
+
     renderList();
     renderDrawer();
     updateBallLabel();
@@ -350,8 +473,8 @@ function renderDrawer() {
 function createDrawerUI() {
     $('#asw-drawer-backdrop, #asw-drawer').remove();
 
-    const backdrop = $('<div id="asw-drawer-backdrop"></div>').appendTo('body');
-    const drawer = $(`
+    $('<div id="asw-drawer-backdrop"></div>').appendTo('body');
+    $(`
     <div id="asw-drawer" class="asw-theme-follow" role="dialog" aria-label="${TITLE}">
         <div class="asw-drawer-handle"></div>
         <div class="asw-drawer-header">
@@ -394,6 +517,9 @@ function createDrawerUI() {
                         <input type="checkbox" id="asw-drawer-ball-toggle">
                         <span>Show Floating Button (edge-docked, tap to open)</span>
                     </label>
+                </div>
+                <div class="asw-setting-block">
+                    <button type="button" class="menu_button asw-dedup-btn"><i class="fa-solid fa-broom"></i> Deduplicate Keys</button>
                 </div>
             </div>
         </div>
@@ -545,6 +671,7 @@ function createUI() {
                         <div class="asw-btn-row">
                             <button id="asw-fetch" class="menu_button">Fetch Models</button>
                             <button id="asw-save" class="menu_button">Save Config</button>
+                            <button type="button" class="menu_button asw-dedup-btn">Deduplicate Keys</button>
                         </div>
                         <button id="asw-cancel" class="menu_button" style="display:none;">Cancel Edit</button>
                     </div>
@@ -674,6 +801,7 @@ function bindEvents() {
     $(document).on('click', '#asw-save', saveConfig);
     $(document).on('click', '#asw-cancel', clearForm);
     $(document).on('click', '#asw-fetch', fetchModels);
+    $(document).on('click', '.asw-dedup-btn', scanAndDeduplicateKeys);
 
     $(document).on('change', '#asw-model-select', function () {
         const v = $(this).val();
@@ -720,12 +848,17 @@ function bindEvents() {
         const model = $('#asw-qd-model').val().trim();
         if (!name) return toastr.error('Please enter a config name', TITLE);
         if (!url) return toastr.error('Please enter an API URL', TITLE);
+        if (hasDuplicateKey(key)) {
+            return toastr.warning('A config with the same API Key already exists', TITLE);
+        }
 
         S().configs.push({ id: uid(), name, group, url, key, model });
         saveSettingsDebounced();
         $('#asw-qd-name, #asw-qd-group, #asw-qd-url, #asw-qd-key, #asw-qd-model').val('');
         toastr.success(`Saved: ${name}`, TITLE);
         renderList();
+        renderDrawer();
+        updateBallLabel();
         openDrawer('main');
     });
 
@@ -768,10 +901,24 @@ jQuery(async () => {
     renderList();
     syncFloatBall();
 
-    setTimeout(() => {
+    // 仅在酒馆当前设置与上次记录不一致时静默同步字段，避免触发连接点击或预设重载弹窗
+    setTimeout(async () => {
         const s = S();
         if (!s.lastId) return;
         const c = s.configs.find(x => x.id === s.lastId);
-        if (c) applyConfig(c, true);
-    }, 3000);
+        if (!c) return;
+
+        const needSync =
+            oai_settings.chat_completion_source !== 'custom' ||
+            (oai_settings.custom_url || '') !== (c.url || '') ||
+            (c.model && oai_settings.custom_model !== c.model);
+
+        if (needSync) {
+            await activateKey(c);
+            oai_settings.chat_completion_source = 'custom';
+            oai_settings.custom_url = c.url || '';
+            if (c.model) oai_settings.custom_model = c.model;
+            saveSettingsDebounced();
+        }
+    }, 1000);
 });
