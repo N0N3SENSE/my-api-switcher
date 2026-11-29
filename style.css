@@ -2,9 +2,9 @@
 .asw-section h4 { margin: 8px 0; }
 .asw-empty { opacity: 0.6; padding: 8px 0; text-align: center; }
 
-/* 按钮一行两个 */
-.asw-btn-row { display: flex; gap: 8px; }
-.asw-btn-row .menu_button { flex: 1; margin: 0; }
+/* 按钮行：窄屏自动换行不挤扁 */
+.asw-btn-row { display: flex; flex-wrap: wrap; gap: 8px; }
+.asw-btn-row .menu_button { flex: 1 1 110px; margin: 0; }
 
 /* 配置列表 */
 .asw-group-head {
@@ -109,43 +109,41 @@
     opacity: 0;
 }
 
-/* 轻量侧吸悬浮球 */
+/* 轻量侧吸悬浮球：留安全边距 + 毛玻璃高光 + 跟手阻尼 */
 #asw-float-ball {
     position: fixed;
     z-index: 99990;
-    width: 36px;
-    height: 36px;
+    width: 38px;
+    height: 38px;
     border-radius: 50%;
     display: flex;
     align-items: center;
     justify-content: center;
-    font-size: 0.9em;
-    font-weight: bold;
-    background: var(--SmartThemeBlurTintColor, rgba(40, 40, 40, 0.85));
+    font-size: 0.88em;
+    font-weight: 700;
+    background: color-mix(in srgb, var(--SmartThemeBlurTintColor, #222) 80%, transparent);
     color: var(--SmartThemeBodyColor, #fff);
-    border: 1px solid var(--SmartThemeBorderColor);
-    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.25);
-    opacity: 0.65;
+    border: 1px solid rgba(255, 255, 255, 0.3);
+    box-shadow:
+        0 4px 12px rgba(0, 0, 0, 0.2),
+        inset 0 1px 0 rgba(255, 255, 255, 0.35);
+    backdrop-filter: blur(12px) saturate(140%);
+    -webkit-backdrop-filter: blur(12px) saturate(140%);
+    opacity: 0.82;
     cursor: pointer;
     user-select: none;
     -webkit-user-select: none;
     touch-action: none;
-    transition: opacity 0.2s ease, transform 0.2s ease;
+    transition: left 0.28s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.2s ease, transform 0.2s ease;
 }
-#asw-float-ball:hover,
+#asw-float-ball:hover {
+    opacity: 1;
+}
 #asw-float-ball.dragging {
-    opacity: 0.95;
-}
-#asw-float-ball.asw-docked-left {
-    transform: translateX(-35%);
-}
-#asw-float-ball.asw-docked-right {
-    transform: translateX(35%);
-}
-#asw-float-ball.asw-docked-left:hover,
-#asw-float-ball.asw-docked-right:hover,
-#asw-float-ball.dragging {
-    transform: translateX(0);
+    opacity: 1;
+    transform: scale(1.1);
+    transition: none;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
 }
 
 /* 底部抽屉与主题 */
