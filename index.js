@@ -157,6 +157,7 @@ async function scanAndDeduplicateKeys() {
 // ---------- 应用配置 ----------
 function setModel(model) {
     if (!model) return;
+    if (oai_settings.custom_model === model) return;
     oai_settings.custom_model = model;
     $('#custom_model_id').val(model).trigger('input');
     const sel = $('#model_custom_select');
@@ -188,6 +189,15 @@ async function verifyModelConnection(cfg) {
     }
 }
 
+async function refreshChatRender() {
+    try {
+        const m = await import('../../../../../script.js');
+        if (m.reloadCurrentChat) await m.reloadCurrentChat();
+    } catch (e) {
+        console.warn('[ASW] 刷新聊天失败', e);
+    }
+}
+
 async function applyConfig(cfg, quiet) {
     try {
         if (!$('#api_button_openai').length || !$('#chat_completion_source').length) {
@@ -200,8 +210,10 @@ async function applyConfig(cfg, quiet) {
         }
         oai_settings.chat_completion_source = 'custom';
 
-        $('#custom_api_url_text').val(cfg.url || '').trigger('input');
-        oai_settings.custom_url = cfg.url || '';
+        if ((oai_settings.custom_url || '') !== (cfg.url || '')) {
+            $('#custom_api_url_text').val(cfg.url || '').trigger('input');
+            oai_settings.custom_url = cfg.url || '';
+        }
 
         await activateKey(cfg);
         setModel(cfg.model);
@@ -210,10 +222,12 @@ async function applyConfig(cfg, quiet) {
         saveSettingsDebounced();
 
         $('#api_button_openai').trigger('click');
+        modelTimers.push(setTimeout(refreshChatRender, 2500));
 
         if (cfg.model) {
-            modelTimers.push(setTimeout(() => setModel(cfg.model), 2000));
-            modelTimers.push(setTimeout(() => setModel(cfg.model), 5000));
+            modelTimers.push(setTimeout(() => {
+                if (oai_settings.custom_model !== cfg.model) setModel(cfg.model);
+            }, 3000));
         }
 
         if (!quiet) {
