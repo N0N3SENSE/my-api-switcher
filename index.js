@@ -15,6 +15,7 @@ const MODULE = 'my_api_switcher';
 const TITLE = 'API Switcher';
 const REPO = 'N0N3SENSE/my-api-switcher';
 const FOLDER = new URL(import.meta.url).pathname.split('/').slice(-2, -1)[0];
+const BALL_MARGIN = 8;
 
 let editingId = null;
 let fetchKeyCache = { value: '', id: null };
@@ -252,7 +253,6 @@ async function fetchModels() {
     btn.text('Fetching...').prop('disabled', true);
     try {
         if (key) {
-            // 优先复用已保存配置里的 secretId，避免重复写入 Fetch Models 密钥
             const existingCfg = S().configs.find(c => (c.key || '').trim() === key && c.secretId);
             if (existingCfg) {
                 if (rotateSecret) await rotateSecret(SECRET_KEYS.CUSTOM, existingCfg.secretId);
@@ -568,18 +568,19 @@ function updateBallLabel() {
 function placeBallAt(x, y, snapEdge) {
     const ball = $('#asw-float-ball');
     if (!ball.length) return { x: 0, y: 0 };
-    const w = ball.outerWidth() || 36;
-    const h = ball.outerHeight() || 36;
-    const maxX = Math.max(0, window.innerWidth - w);
-    const maxY = Math.max(0, window.innerHeight - h);
+    const w = ball[0].offsetWidth || 38;
+    const h = ball[0].offsetHeight || 38;
+    const minX = BALL_MARGIN;
+    const maxX = Math.max(minX, window.innerWidth - w - BALL_MARGIN);
+    const maxY = Math.max(BALL_MARGIN, window.innerHeight - h - BALL_MARGIN);
 
-    let nx = Math.max(0, Math.min(maxX, x));
-    const ny = Math.max(8, Math.min(maxY - 8, y));
+    let nx = Math.max(minX, Math.min(maxX, x));
+    const ny = Math.max(BALL_MARGIN, Math.min(maxY, y));
 
     if (snapEdge) {
         const centerX = nx + w / 2;
-        nx = centerX < window.innerWidth / 2 ? 0 : maxX;
-        ball.toggleClass('asw-docked-left', nx === 0);
+        nx = centerX < window.innerWidth / 2 ? minX : maxX;
+        ball.toggleClass('asw-docked-left', nx === minX);
         ball.toggleClass('asw-docked-right', nx === maxX);
     } else {
         ball.removeClass('asw-docked-left asw-docked-right');
@@ -597,28 +598,29 @@ function syncFloatBall() {
     updateBallLabel();
 
     const defaultPos = {
-        x: Math.max(0, window.innerWidth - 36),
+        x: Math.max(BALL_MARGIN, window.innerWidth - 38 - BALL_MARGIN),
         y: Math.round(window.innerHeight * 0.58),
     };
     const pos = S().ballPos || defaultPos;
-    const placed = placeBallAt(pos.x, pos.y, true);
-    S().ballPos = placed;
+    S().ballPos = placeBallAt(pos.x, pos.y, true);
 
     let dragging = false;
     let moved = false;
+    let activePointerId = null;
     let startX = 0;
     let startY = 0;
     let origX = 0;
     let origY = 0;
 
     ball.on('pointerdown', e => {
+        if (e.button !== undefined && e.button !== 0 && e.pointerType === 'mouse') return;
         dragging = true;
         moved = false;
+        activePointerId = e.pointerId;
         startX = e.clientX;
         startY = e.clientY;
-        const rect = ball[0].getBoundingClientRect();
-        origX = rect.left;
-        origY = rect.top;
+        origX = parseFloat(ball.css('left')) || 0;
+        origY = parseFloat(ball.css('top')) || 0;
         ball.addClass('dragging');
         if (ball[0].setPointerCapture) {
             try { ball[0].setPointerCapture(e.pointerId); } catch (_) { /* 忽略 */ }
@@ -626,27 +628,33 @@ function syncFloatBall() {
     });
 
     ball.on('pointermove', e => {
-        if (!dragging) return;
+        if (!dragging || e.pointerId !== activePointerId) return;
         const dx = e.clientX - startX;
         const dy = e.clientY - startY;
-        if (!moved && Math.abs(dx) + Math.abs(dy) > 6) moved = true;
+        if (!moved && (dx * dx + dy * dy) > 144) moved = true;
         if (moved) {
             placeBallAt(origX + dx, origY + dy, false);
         }
     });
 
-    ball.on('pointerup pointercancel', () => {
-        if (!dragging) return;
+    const finishDrag = (e, isCancel) => {
+        if (!dragging || e.pointerId !== activePointerId) return;
         dragging = false;
+        activePointerId = null;
         ball.removeClass('dragging');
-        if (moved) {
-            const rect = ball[0].getBoundingClientRect();
-            S().ballPos = placeBallAt(rect.left, rect.top, true);
+
+        if (moved || isCancel) {
+            const curX = parseFloat(ball.css('left')) || 0;
+            const curY = parseFloat(ball.css('top')) || 0;
+            S().ballPos = placeBallAt(curX, curY, true);
             saveSettingsDebounced();
         } else {
             openDrawer('main');
         }
-    });
+    };
+
+    ball.on('pointerup', e => finishDrag(e, false));
+    ball.on('pointercancel', e => finishDrag(e, true));
 }
 
 // ---------- 扩展页面 ----------
